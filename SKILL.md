@@ -19,6 +19,19 @@ A zero-dependency compute resource manager and monitoring blueprint designed for
 
 ---
 
+## Installed ComputeKit and EnvKit commands
+
+When available, use `computekit` to check resources before starting a heavy job. Select the local host or a configured SSH alias. Use `envkit` to inspect registered runtime environments.
+
+```bash
+computekit probe --hosts local
+computekit plan --hosts local --task-mem-gb 24
+
+envkit list --json
+```
+
+Use the bundled zero-dependency `scripts/` below whenever you need multi-host live dashboards, `safe_run.sh` cgroup/nice wrapping, or standalone remote SSH probes without `computekit` installed.
+
 ## Quick Command Reference
 
 All tools in `scripts/` use **only the Python 3 standard library** and POSIX shell—no `pip install` required on either local or remote machines.
