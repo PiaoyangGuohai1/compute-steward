@@ -38,7 +38,7 @@ computekit leases
 
 # 4. Resolve registered shared Python environments
 envkit list --json
-envkit resolve --need scanpy,anndata --json
+envkit resolve --requires scanpy,anndata --json
 ```
 
 For live multi-host visual monitoring on macOS, use **`SparkMonitor.app`** (native menu bar + web dashboard on `http://127.0.0.1:8765`, powered by `computekit`).
