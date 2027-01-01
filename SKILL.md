@@ -19,39 +19,50 @@ A zero-dependency compute resource manager and monitoring blueprint designed for
 
 ---
 
-## Installed ComputeKit and EnvKit commands
+## Installed ComputeKit and EnvKit commands (Primary on Mac & Spark)
 
-When available, use `computekit` to check resources before starting a heavy job. Select the local host or a configured SSH alias. Use `envkit` to inspect registered runtime environments.
+When `computekit` and `envkit` are installed (default on this Mac and Spark), **always use them as the primary workflow** instead of the standalone fallback scripts below — `computekit` is lease-aware and PSI-aware, whereas `scripts/safe_run.sh` bypasses the three-track atomic lease table:
 
 ```bash
+# 1. Probe & plan with lease/PSI awareness
 computekit probe --hosts local
+computekit fit --hosts local --task-mem-gb 24
 computekit plan --hosts local --task-mem-gb 24
 
+# 2. Launch heavy jobs under atomic resource leases + cgroup/thread caps
+computekit run --task-mem-gb 24 -- python3 run_pipeline.py
+
+# 3. Watch running jobs & inspect leases
+computekit watch
+computekit leases
+
+# 4. Resolve registered shared Python environments
 envkit list --json
+envkit resolve --need scanpy,anndata --json
 ```
 
-Use the bundled zero-dependency `scripts/` below whenever you need multi-host live dashboards, `safe_run.sh` cgroup/nice wrapping, or standalone remote SSH probes without `computekit` installed.
+For live multi-host visual monitoring on macOS, use **`SparkMonitor.app`** (native menu bar + web dashboard on `http://127.0.0.1:8765`, powered by `computekit`).
 
-## Quick Command Reference
+## Zero-Dependency Fallback Scripts (Remote/External Hosts Without `computekit`)
 
-All tools in `scripts/` use **only the Python 3 standard library** and POSIX shell—no `pip install` required on either local or remote machines.
+Only use the bundled zero-dependency `scripts/` below on external/remote machines where `computekit` is **not** installed (or when sharing a standalone kit with collaborators). If running `dashboard_server.py` locally while `SparkMonitor.app` is active, pass `--port 8766` to avoid conflicting with `SparkMonitor`'s `:8765` port:
 
 ```bash
 SKILL_DIR="$(cd "$(dirname "$0")" && pwd)"   # or ~/.agents/skills/compute-steward
 
-# 1. Probe local machine + any remote SSH hosts (CPU, RAM, Swap, Disk, GPU, my jobs)
+# 1. Fallback probe (only when computekit is unavailable)
 python3 "$SKILL_DIR/scripts/probe.py" --pretty
 python3 "$SKILL_DIR/scripts/probe.py" --hosts local,gpu-node1,lab-server --recommend --task-mem-gb 6
 
-# 2. Launch a job safely (caps BLAS threads, enforces memory limit / cgroup slice / nice priority)
+# 2. Fallback wrapper (only when computekit run is unavailable; does NOT acquire computekit leases)
 "$SKILL_DIR/scripts/safe_run.sh" -m 24G -w 8 -t 2 -- python3 run_pipeline.py
 
-# 3. Diagnose running jobs (detects OOM kills, 0% CPU hangs, thread thrashing, log staleness)
+# 3. Fallback watchdog (only when computekit watch is unavailable)
 python3 "$SKILL_DIR/scripts/task_watch.py"
 python3 "$SKILL_DIR/scripts/task_watch.py" --host gpu-node1
 
-# 4. Start a zero-dependency live multi-host Web Dashboard (http://127.0.0.1:8765)
-python3 "$SKILL_DIR/scripts/dashboard_server.py" --hosts local,gpu-node1 --port 8765
+# 4. Fallback cross-platform Web Dashboard (use --port 8766 on Mac when SparkMonitor holds 8765)
+python3 "$SKILL_DIR/scripts/dashboard_server.py" --hosts local,gpu-node1 --port 8766
 ```
 
 ---
@@ -61,10 +72,9 @@ python3 "$SKILL_DIR/scripts/dashboard_server.py" --hosts local,gpu-node1 --port 
 Whenever the user asks to run a data analysis script, benchmark, simulation, or asks *"what resources do I have?"* / *"how many workers should I use?"* / *"is my job stuck?"*, follow these four rules:
 
 ### Rule 1: Probe First, Never Guess
-Before launching any non-trivial computation, run `scripts/probe.py` against the target machine(s):
-- **Local only**: `python3 scripts/probe.py --pretty`
-- **Local + Remote SSH hosts**: `python3 scripts/probe.py --hosts local,<ssh_alias1>,<ssh_alias2> --pretty`
-- **Auto-discover SSH hosts from `~/.ssh/config`**: `python3 scripts/probe.py --discover-ssh`
+Before launching any non-trivial computation, run `computekit probe` / `computekit plan` (or fallback `scripts/probe.py` on hosts without `computekit`) against the target machine(s):
+- **Primary (`computekit` installed)**: `computekit probe --hosts local` or `computekit plan --hosts <alias> --task-mem-gb <GB>`
+- **Fallback (no `computekit`)**: `python3 scripts/probe.py --hosts local,<ssh_alias> --pretty` or `--discover-ssh`
 
 Always examine all **five** resource dimensions before choosing where and how to run:
 1. **CPU Cores & Load Average**: `idle_cores ≈ max(0, total_cores - max(load1, cpu_pct * total_cores / 100))`
@@ -107,12 +117,13 @@ Never run single-core serial `for` loops on a multi-core machine, and never allo
 
 ---
 
-### Rule 3: Always Launch Heavy Jobs with `safe_run.sh`
-Use `scripts/safe_run.sh` to wrap long or memory-intensive tasks:
+### Rule 3: Always Launch Heavy Jobs Under Leases (`computekit run`, Fallback `safe_run.sh`)
+- **Primary (`computekit` installed)**: Use `computekit run --task-mem-gb <GB> -- python3 train_or_eval.py` so the job participates in three-track atomic resource leases, PSI admission, cgroup slice limits, and BLAS thread caps.
+- **Fallback (hosts without `computekit`)**: Wrap long or memory-intensive tasks with `scripts/safe_run.sh`:
 ```bash
 scripts/safe_run.sh -m 24G -w 8 -t 2 -l logs/exp1.log -- python3 train_or_eval.py
 ```
-What `safe_run.sh` guarantees:
+Do **not** use `scripts/safe_run.sh` on hosts where `computekit` is active — it bypasses the shared lease table. What `safe_run.sh` guarantees on fallback hosts:
 - **Pre-flight admission check**: Verifies free disk space (`>= 5 GB`) and waits if available memory (or systemd slice headroom) is below requested `-m` + safety margin.
 - **Linux CGroup containment**: If `systemd-run --user` is available, isolates the job in a user slice (`compute.slice` or `vec.slice`) with `MemoryMax` and `CPUWeight=20` so a runaway memory leak kills *only* that script and never crashes `sshd` or other users' jobs.
 - **macOS responsiveness protection**: Runs under `nice -n 10` (and `taskpolicy -b` when appropriate) with a background memory watchdog so the user's Mac never freezes while browsing papers or editing slides.
@@ -120,8 +131,8 @@ What `safe_run.sh` guarantees:
 
 ---
 
-### Rule 4: Monitor & Diagnose Stuck or Failed Jobs (`task_watch.py`)
-When a user asks *"Is my job still running?"* or *"Why is it taking forever?"*, run `python3 scripts/task_watch.py` (or `--host <ssh_host>`). It automatically classifies every job into clear health states:
+### Rule 4: Monitor & Diagnose Stuck or Failed Jobs (`computekit watch`, Fallback `task_watch.py`)
+When a user asks *"Is my job still running?"* or *"Why is it taking forever?"*, run `computekit watch` (or fallback `python3 scripts/task_watch.py [--host <ssh_host>]` when `computekit` is unavailable). It automatically classifies every job into clear health states:
 - 🟢 **`HEALTHY (Multi-Core)`**: Actively computing across multiple cores (`CPU% >= 150%`), memory within safe bounds.
 - 🟡 **`SINGLE-CORE BOTTLENECK`**: Running at `~95–105% CPU` on a 20+ core machine. Usually means a pure-C++/Python serial loop (`ot.emd`, `linear_sum_assignment`, `for` over folds/genes) that should be parallelized with `ProcessPoolExecutor`.
 - 🟠 **`THREAD THRASHING`**: Process count or thread count >> physical cores with high system/kernel wait. Caused by forgetting `OMP_NUM_THREADS=1` inside multiprocessing workers.
@@ -133,6 +144,6 @@ When a user asks *"Is my job still running?"* or *"Why is it taking forever?"*, 
 ## Building or Customizing a Live Monitor UI
 
 If a user wants to build their own visual monitor for their laptop + lab servers, see [references/build_your_own_monitor.md](references/build_your_own_monitor.md):
-1. **Instant Cross-Platform Web Dashboard** (`scripts/dashboard_server.py`): Run one command on Mac, Linux, or Windows to open a live dark-mode dashboard at `http://127.0.0.1:8765` showing all local & SSH hosts side by side.
+1. **Instant Cross-Platform Web Dashboard** (`scripts/dashboard_server.py`): Fallback dark-mode dashboard for hosts without `SparkMonitor.app` (on Mac with `SparkMonitor.app` active on `:8765`, run with `--port 8766`).
 2. **Native macOS Menu Bar App Blueprint**: Architecture pattern for a SwiftUI `MenuBarExtra` app that keeps a single zero-overhead streaming SSH connection (`ssh <host> "python3 -u -" < probe.py --stream`) per server, renders dual-segment memory bars (`Anon+Kernel` vs `File Cache`), per-card GPU bars, and sends native macOS notifications when jobs finish.
 3. **Plain-Language Guide for Medical / Biology Researchers**: See [references/medical_student_guide.md](references/medical_student_guide.md) to explain CPU cores, Load Average, RAM vs. Cache, Swap, Disk I/O, and GPU VRAM in intuitive lab analogies.
